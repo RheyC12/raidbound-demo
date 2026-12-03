@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { mkdirSync, lstatSync, realpathSync, existsSync } from "node:fs";
+import { mkdirSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { PORTFOLIO_ROOT } from "./project-root.js";
 import {
@@ -63,8 +63,13 @@ export class GameStore {
   constructor(path = safeDataPath()) {
     mkdirSync(dirname(path), { recursive: true });
     for (const artifact of [path, `${path}-wal`, `${path}-shm`]) {
-      if (!existsSync(artifact)) continue;
-      const stat = lstatSync(artifact);
+      let stat;
+      try {
+        stat = lstatSync(artifact);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
       if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1)
         throw new Error("Linked or non-regular database files are not allowed");
     }

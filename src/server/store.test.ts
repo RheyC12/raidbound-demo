@@ -9,6 +9,7 @@ import {
   linkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { platform } from "node:os";
 import { join, resolve } from "node:path";
 import { GameStore, safeDataPath } from "./store.js";
 const dirs: string[] = [];
@@ -110,6 +111,33 @@ describe("SQLite event journal", () => {
     linkSync(`${dbPath}-wal`, join(d, "linked-wal"));
     expect(() => new GameStore(dbPath)).toThrow(/Linked or non-regular/);
   });
+  it.skipIf(platform() === "win32")(
+    "rejects dangling and existing symlinks for database and sidecar paths",
+    () => {
+      const d = temp();
+      const danglingDb = join(d, "dangling.sqlite");
+      symlinkSync(join(d, "missing-target.sqlite"), danglingDb, "file");
+      expect(() => new GameStore(danglingDb)).toThrow(/Linked or non-regular/);
+
+      const linkedDb = join(d, "linked.sqlite");
+      writeFileSync(join(d, "target.sqlite"), "placeholder");
+      symlinkSync(join(d, "target.sqlite"), linkedDb, "file");
+      expect(() => new GameStore(linkedDb)).toThrow(/Linked or non-regular/);
+
+      const danglingSidecar = join(d, "sidecar.sqlite");
+      symlinkSync(join(d, "missing-wal"), `${danglingSidecar}-wal`, "file");
+      expect(() => new GameStore(danglingSidecar)).toThrow(
+        /Linked or non-regular/,
+      );
+
+      const existingSidecar = join(d, "sidecar2.sqlite");
+      writeFileSync(join(d, "wal-target"), "placeholder");
+      symlinkSync(join(d, "wal-target"), `${existingSidecar}-shm`, "file");
+      expect(() => new GameStore(existingSidecar)).toThrow(
+        /Linked or non-regular/,
+      );
+    },
+  );
   it("records a shared boss victory once when its attack event is retried", () => {
     const path = join(temp(), "db.sqlite");
     const s = new GameStore(path);

@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
-import { readFileSync, mkdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { resolve, join, relative } from "node:path";
+import { createServer } from "vite";
 import { io } from "socket.io-client";
 
 test("admin raid flow publishes authoritative snapshots and reconnect state", async ({
@@ -138,13 +139,69 @@ test("socket enforces origin, ignores mutation attempts, and resynchronizes on r
   });
   socket.emit("game:mutation", { type: "defeat", stage: initial.stage });
   socket.disconnect();
-  const mutationStatus = await request.get("/api/state").then((r) => r.json());
-  expect(mutationStatus.revision).toBe(initial.revision);
+  const token = readFileSync(
+    resolve(".data/e2e/admin-credential.txt"),
+    "utf8",
+  ).trim();
+  const changed = await request.post("/api/events", {
+    headers: { authorization: `Bearer ${token}` },
+    data: {
+      id: crypto.randomUUID(),
+      type: "join",
+      playerId: `reconnect-${crypto.randomUUID()}`,
+      name: "Reconnect Check",
+      at: Date.now(),
+    },
+  });
+  expect(changed.ok()).toBe(true);
+  const authoritative = await request.get("/api/state").then((r) => r.json());
+  expect(authoritative.revision).toBeGreaterThan(initial.revision);
   const next = connect();
   const reconnected = await new Promise<any>((resolvePromise, reject) => {
     next.once("state", resolvePromise);
     next.once("connect_error", reject);
   });
-  expect(reconnected.revision).toBe(mutationStatus.revision);
+  expect(reconnected.revision).toBe(authoritative.revision);
   next.close();
+});
+
+test("Vite denies runtime credentials, databases, and SQLite sidecars over HTTP and /@fs", async () => {
+  const dataDir = resolve(".data/e2e");
+  mkdirSync(dataDir, { recursive: true });
+  const contents = "PRIVATE_PUBLICATION_CHECK_7f4c9c";
+  const files = [
+    join(dataDir, "verify-admin-credential.txt"),
+    join(dataDir, "verify.sqlite"),
+    join(dataDir, "verify.sqlite-wal"),
+    join(dataDir, "verify.sqlite-shm"),
+    resolve(".env.publication-check"),
+  ];
+  files.forEach((file) => writeFileSync(file, contents));
+  const vite = await createServer({
+    configFile: resolve("vite.config.ts"),
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  try {
+    await vite.listen();
+    const address = vite.httpServer?.address();
+    if (!address || typeof address === "string")
+      throw new Error("Vite did not bind a TCP port");
+    const origin = `http://127.0.0.1:${address.port}`;
+    for (const file of files) {
+      const relativePath = `/${relative(resolve("."), file).replace(/\\/g, "/")}`;
+      const fsPath = `/@fs/${file.replace(/\\/g, "/")}`;
+      for (const route of [relativePath, fsPath]) {
+        const response = await fetch(`${origin}${route}`);
+        const body = await response.text();
+        expect(
+          response.status,
+          `${route} should be denied`,
+        ).toBeGreaterThanOrEqual(400);
+        expect(body).not.toContain(contents);
+      }
+    }
+  } finally {
+    await vite.close();
+    files.forEach((file) => rmSync(file, { force: true }));
+  }
 });
