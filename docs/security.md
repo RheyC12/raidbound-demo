@@ -1,0 +1,11 @@
+# Security boundaries
+
+- HTTP and Socket.IO bind to IPv4 loopback only. Fastify and the Socket.IO handshake validate exact local Host and Origin allowlists; socket access also requires a loopback peer address. Socket.IO has no mutation handlers.
+- Public state and Phaser connections are read-only. The server registers no socket mutation handlers. Admin mutation and diagnostics routes require the generated credential using a bearer header and constant-time comparison.
+- The 256-bit credential is generated once per local data directory and stored in the ignored portfolio `.data/admin-credential.txt`. Existing credentials must be non-empty, correctly formatted, regular, unlinked files; symlink traversal is prevented on open. It is not embedded in source, exposed by an API, or emitted into server logs. Do not host this local credential or commit the local data directory.
+- Request bodies and Socket.IO messages are limited to 8 KiB. Display names, classes, event types, amounts and identifiers use strict schemas. Player count, visible history and event journal have explicit caps.
+- The Vite development server retains its documented sensitive-file deny rules and explicitly denies `.data`, administrator credential names, SQLite databases, and SQLite sidecar patterns. Browser regression checks request credential, database, WAL, SHM, and `.env` sentinels through ordinary URLs and `/@fs` routes.
+- Runtime storage is anchored to the verified `raidbound-demo` project root and restricted to `.data` and its subdirectories. Symlinked directories, linked files and non-regular DB/WAL/SHM files are rejected. Automated test stores use isolated temporary directories; browser tests use `.data/e2e`. Production mode and external `DATABASE_URL` configuration are rejected.
+- This repository does not connect to TikTok, TikFinity, livestream accounts, production services, deployments or the protected source database. It contains only original geometric procedural visuals and synthetic names.
+- Keep the application on localhost. No TLS, internet-facing deployment, multi-tenant session management or production threat review is claimed.
+- Node file permission bits are enforced on POSIX. On Windows, access control is inherited from the user's `.data` directory ACL; the application does not rewrite Windows ACLs.

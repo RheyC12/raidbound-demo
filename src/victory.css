@@ -1,0 +1,29 @@
+.victory-banner {
+  text-align: center;
+  color: #efd188;
+  letter-spacing: 2px;
+  font-size: 11px;
+  padding: 8px;
+  animation: glow 1.5s ease-in-out infinite alternate;
+}
+.class-icon {
+  animation: hero-aura 2.8s ease-in-out infinite alternate;
+}
+@keyframes hero-aura {
+  from {
+    box-shadow: 0 0 0 #d5a65300;
+    transform: translateY(0);
+  }
+  to {
+    box-shadow: 0 0 12px #d5a65355;
+    transform: translateY(-2px);
+  }
+}
+@keyframes glow {
+  from {
+    text-shadow: 0 0 4px #dcab52;
+  }
+  to {
+    text-shadow: 0 0 18px #ffd982;
+  }
+}

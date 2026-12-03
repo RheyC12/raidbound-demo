@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+    branches: [main, feature/portfolio-demo]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.9
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test
+      - run: pnpm audit --audit-level high
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: raidbound-browser-evidence
+          path: |
+            docs/screenshots/*.png
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
