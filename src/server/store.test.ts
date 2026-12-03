@@ -1,0 +1,120 @@
+import { afterEach, describe, it, expect } from "vitest";
+import Database from "better-sqlite3";
+import { mkdtempSync, rmSync, symlinkSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { GameStore, safeDataPath } from "./store.js";
+const dirs: string[] = [];
+const temp = () => {
+  const d = mkdtempSync(join(tmpdir(), "raidbound-test-"));
+  dirs.push(d);
+  return d;
+};
+const joinEvent = (id = crypto.randomUUID()) => ({
+  id,
+  type: "join",
+  playerId: "p",
+  name: "Ember",
+  at: Date.now(),
+});
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+describe("SQLite event journal", () => {
+  it("deduplicates exact retries and rejects conflicting identifiers", () => {
+    const d = temp(),
+      s = new GameStore(join(d, "db.sqlite"));
+    const event = joinEvent();
+    expect(s.process(event).duplicate).toBe(false);
+    expect(s.process(event).duplicate).toBe(true);
+    expect(() => s.process({ ...event, name: "Changed" })).toThrow(/conflicts/);
+    expect(s.snapshot().players).toHaveLength(1);
+    s.close();
+  });
+  it("restores progression after closing and reopening the database", () => {
+    const path = join(temp(), "db.sqlite");
+    let s = new GameStore(path);
+    s.process(joinEvent());
+    s.close();
+    s = new GameStore(path);
+    expect(s.snapshot().players[0].name).toBe("Ember");
+    expect(s.snapshot().revision).toBe(1);
+    s.close();
+  });
+  it("rolls back the state update when the event journal insert fails", () => {
+    const path = join(temp(), "db.sqlite");
+    const s = new GameStore(path);
+    const db = new Database(path);
+    db.exec(
+      "CREATE TRIGGER fail_journal BEFORE INSERT ON processed_events BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+    );
+    expect(() => s.process(joinEvent())).toThrow(/injected failure/);
+    expect(s.snapshot().revision).toBe(0);
+    expect(s.snapshot().players).toHaveLength(0);
+    db.exec("DROP TRIGGER fail_journal");
+    expect(s.process(joinEvent()).duplicate).toBe(false);
+    s.close();
+    db.close();
+  });
+  it("serializes concurrent writes without losing revisions or creating negative health", async () => {
+    const s = new GameStore(join(temp(), "db.sqlite"));
+    await Promise.all(
+      Array.from({ length: 30 }, async (_, i) => {
+        await Promise.resolve();
+        s.process({
+          id: crypto.randomUUID(),
+          type: "attack",
+          playerId: `p${i}`,
+          name: `Hero ${i}`,
+          amount: 100,
+          at: Date.now() + i,
+        });
+      }),
+    );
+    const state = s.snapshot();
+    expect(state.revision).toBe(30);
+    expect(state.hp).toBeGreaterThanOrEqual(0);
+    expect(state.players).toHaveLength(30);
+    s.close();
+  });
+  it("rejects symlinked storage and paths outside the approved local directory", () => {
+    const root = temp();
+    const elsewhere = temp();
+    expect(() => safeDataPath(resolve(elsewhere), root)).toThrow(
+      /local .data or data/,
+    );
+    mkdirSync(elsewhere, { recursive: true });
+    symlinkSync(elsewhere, join(root, ".data"), "junction");
+    expect(() => safeDataPath(".data", root)).toThrow(/Symlinked storage/);
+  });
+  it("rejects malformed event bodies without changing storage", () => {
+    const s = new GameStore(join(temp(), "db.sqlite"));
+    expect(() => s.process({ id: "bad", type: "attack" })).toThrow();
+    expect(s.snapshot().revision).toBe(0);
+    s.close();
+  });
+  it("records a shared boss victory once when its attack event is retried", () => {
+    const path = join(temp(), "db.sqlite");
+    const s = new GameStore(path);
+    s.process(joinEvent());
+    const attack = {
+      id: crypto.randomUUID(),
+      type: "attack",
+      playerId: "p",
+      name: "Ember",
+      amount: 5000,
+      at: Date.now(),
+    };
+    const accepted = s.process(attack);
+    const retry = s.process(attack);
+    expect(accepted.state.victories).toBe(1);
+    expect(retry.duplicate).toBe(true);
+    expect(retry.state.victories).toBe(1);
+    const verificationDb = new Database(path);
+    expect(
+      verificationDb.prepare("SELECT count(*) AS n FROM battle_history").get(),
+    ).toEqual({ n: 1 });
+    verificationDb.close();
+    s.close();
+  });
+});
