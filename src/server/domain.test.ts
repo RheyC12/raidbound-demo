@@ -101,7 +101,7 @@ describe("authoritative event rules", () => {
   it("supports the explicit server-processed defeat event and progression control", () => {
     let s = applyEvent(
       initialState(),
-      eventSchema.parse(ev({ type: "defeat" })),
+      eventSchema.parse(ev({ type: "defeat", stage: 1 })),
     ).state;
     expect(s.stage).toBe(2);
     expect(s.victories).toBe(1);
@@ -120,8 +120,78 @@ describe("authoritative event rules", () => {
     let s = applyEvent(initialState(), configured).state;
     expect(s.boss).toBe("The Hollow Queen");
     expect(s.hp).toBe(1800);
-    s = applyEvent(s, eventSchema.parse(ev({ type: "defeat" }))).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "defeat", stage: s.stage })),
+    ).state;
     expect(s.boss).toBe("The Starved Colossus");
     expect(s.hp).toBe(2100);
+  });
+  it("clears encounter damage after manual advancement without losing lifetime totals", () => {
+    let s = initialState();
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "join", playerId: "p", name: "Ember" })),
+    ).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(
+        ev({ type: "attack", playerId: "p", name: "Ember", amount: 100 }),
+      ),
+    ).state;
+    const lifetime = { xp: s.players[0].xp, damage: s.players[0].damage };
+    s = applyEvent(s, eventSchema.parse(ev({ type: "progress" }))).state;
+    expect(s.players[0]).toMatchObject({ battleDamage: 0, ...lifetime });
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "defeat", stage: s.stage })),
+    ).state;
+    expect(s.players[0].victories).toBe(0);
+    expect(s.players[0].xp).toBe(lifetime.xp);
+  });
+  it("reconfiguration starts a new participation window", () => {
+    let s = initialState();
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "join", playerId: "old", name: "Old" })),
+    ).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "join", playerId: "new", name: "New" })),
+    ).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(
+        ev({ type: "attack", playerId: "old", name: "Old", amount: 100 }),
+      ),
+    ).state;
+    const oldXp = s.players.find((p) => p.id === "old")!.xp;
+    s = applyEvent(
+      s,
+      eventSchema.parse(
+        ev({ type: "configure", plan: ["The Hollow Queen"], baseHp: 1500 }),
+      ),
+    ).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(
+        ev({ type: "attack", playerId: "new", name: "New", amount: 100 }),
+      ),
+    ).state;
+    s = applyEvent(
+      s,
+      eventSchema.parse(ev({ type: "defeat", stage: 1 })),
+    ).state;
+    expect(s.players.find((p) => p.id === "old")).toMatchObject({
+      xp: oldXp,
+      victories: 0,
+    });
+    expect(s.players.find((p) => p.id === "new")?.victories).toBe(1);
+  });
+  it("rejects a duplicate encounter event aimed at a later stage", () => {
+    let s = initialState();
+    const defeat = eventSchema.parse(ev({ type: "defeat", stage: 1 }));
+    s = applyEvent(s, defeat).state;
+    expect(() => applyEvent(s, defeat)).toThrow(/stale encounter/);
   });
 });

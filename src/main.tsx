@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { io } from "socket.io-client";
 import type Phaser from "phaser";
 import type { GameState } from "./server/domain";
+import { acceptSnapshot } from "./client/snapshot";
 import "./style.css";
 import "./victory.css";
 
@@ -20,18 +21,27 @@ const empty: GameState = {
 };
 function useStateFeed() {
   const [state, setState] = useState(empty);
+  const [connected, setConnected] = useState(false);
+  const applySnapshot = useCallback((incoming: GameState) => {
+    setState((current) =>
+      acceptSnapshot(current.revision, incoming.revision) ? incoming : current,
+    );
+  }, []);
   useEffect(() => {
     fetch("/api/state")
       .then((r) => r.json())
-      .then(setState)
+      .then(applySnapshot)
       .catch(() => {});
     const socket = io({ transports: ["websocket", "polling"] });
-    socket.on("state", setState);
+    socket.on("connect", () => setConnected(true));
+    socket.on("disconnect", () => setConnected(false));
+    socket.on("connect_error", () => setConnected(false));
+    socket.on("state", applySnapshot);
     return () => {
       socket.disconnect();
     };
-  }, []);
-  return state;
+  }, [applySnapshot]);
+  return { state, connected };
 }
 function Scene({ state }: { state: GameState }) {
   const mount = React.useRef<HTMLDivElement>(null);
@@ -124,7 +134,7 @@ function Scene({ state }: { state: GameState }) {
   return <div className="scene" ref={mount} />;
 }
 function Overlay() {
-  const s = useStateFeed();
+  const { state: s, connected } = useStateFeed();
   const pct = Math.max(0, Math.min(100, (s.hp / s.maxHp) * 100));
   const victory = s.history[0]?.text.includes("defeated");
   return (
@@ -136,7 +146,8 @@ function Overlay() {
           <h1>RAIDBOUND</h1>
         </div>
         <div className="live">
-          <i /> LOCAL SIMULATION
+          <i className={connected ? "connected" : "disconnected"} />{" "}
+          {connected ? "LIVE SYNC" : "RECONNECTING"}
         </div>
       </header>
       <section className="boss-panel">
@@ -219,7 +230,7 @@ function Overlay() {
   );
 }
 function Admin() {
-  const s = useStateFeed();
+  const { state: s, connected } = useStateFeed();
   const [token, setToken] = useState("");
   const [ok, setOk] = useState(false);
   const [name, setName] = useState("Ember");
@@ -309,7 +320,10 @@ function Admin() {
           ) : (
             <>
               <p className="success">
-                Authenticated · server accepts local mutations
+                Authenticated: {" "}
+                {connected
+                  ? "live state synchronized"
+                  : "reconnecting to state feed"}
               </p>
               <label>
                 Hero name
@@ -405,7 +419,10 @@ function Admin() {
                   Use alternate boss plan
                 </button>
               </div>
-              <button className="danger" onClick={() => submit("defeat")}>
+              <button
+                className="danger"
+                onClick={() => submit("defeat", { stage: s.stage })}
+              >
                 Defeat boss
               </button>
               <button

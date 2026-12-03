@@ -72,6 +72,14 @@ h2,
   margin-right: 7px;
   box-shadow: 0 0 9px #ca8d55;
 }
+.live i.connected {
+  background: #72c997;
+  box-shadow: 0 0 9px #72c997;
+}
+.live i.disconnected {
+  background: #d28a58;
+  box-shadow: 0 0 9px #d28a58;
+}
 .boss-panel {
   position: relative;
   margin-top: 28px;

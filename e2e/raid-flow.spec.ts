@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { io } from "socket.io-client";
 
 test("admin raid flow publishes authoritative snapshots and reconnect state", async ({
   page,
@@ -17,15 +18,13 @@ test("admin raid flow publishes authoritative snapshots and reconnect state", as
   await overlay.goto("/");
   await expect(overlay.getByText("COOPERATIVE BOSS RAID")).toBeVisible();
   const denied = await overlay.request.post("/api/events", {
-    data: { id: "invalid", type: "defeat", at: Date.now() },
+    data: { id: "invalid", type: "defeat", stage: 1, at: Date.now() },
   });
   expect(denied.status()).toBe(401);
   await page.goto("/admin");
   await page.getByLabel("Local credential").fill(token);
   await page.getByRole("button", { name: "Unlock controls" }).click();
-  await expect(
-    page.getByText("Authenticated · server accepts local mutations"),
-  ).toBeVisible();
+  await expect(page.locator(".success")).toBeVisible();
   await page.getByLabel("Hero name").fill(heroName);
   await page.getByRole("button", { name: "Summon player" }).click();
   await expect(
@@ -49,6 +48,7 @@ test("admin raid flow publishes authoritative snapshots and reconnect state", as
         (await overlay.request.get("/api/state").then((r) => r.json())).plan[0],
     )
     .toBe("The Hollow Queen");
+  await page.getByRole("button", { name: "Attack 10", exact: true }).click();
   const wins = after.victories;
   await page.getByRole("button", { name: "Defeat boss" }).click();
   await expect
@@ -90,4 +90,61 @@ test("admin raid flow publishes authoritative snapshots and reconnect state", as
     fullPage: true,
   });
   await overlay.close();
+});
+
+test("socket enforces origin, ignores mutation attempts, and resynchronizes on reconnect", async ({
+  request,
+}) => {
+  const badOrigin = io("http://127.0.0.1:3001", {
+    transports: ["websocket"],
+    extraHeaders: { Origin: "https://attacker.invalid" },
+    reconnection: false,
+    timeout: 3000,
+  });
+  const rejected = await new Promise<boolean>((resolvePromise) => {
+    badOrigin.once("connect_error", () => resolvePromise(true));
+    badOrigin.once("connect", () => resolvePromise(false));
+  });
+  badOrigin.close();
+  expect(rejected).toBe(true);
+
+  const badHost = io("http://127.0.0.1:3001", {
+    transports: ["websocket"],
+    extraHeaders: {
+      Host: "attacker.invalid",
+      Origin: "http://127.0.0.1:3001",
+    },
+    reconnection: false,
+    timeout: 3000,
+  });
+  const hostRejected = await new Promise<boolean>((resolvePromise) => {
+    badHost.once("connect_error", () => resolvePromise(true));
+    badHost.once("connect", () => resolvePromise(false));
+  });
+  badHost.close();
+  expect(hostRejected).toBe(true);
+
+  const connect = () =>
+    io("http://127.0.0.1:3001", {
+      transports: ["websocket"],
+      extraHeaders: { Origin: "http://127.0.0.1:3001" },
+      reconnection: false,
+      timeout: 3000,
+    });
+  const socket = connect();
+  const initial = await new Promise<any>((resolvePromise, reject) => {
+    socket.once("state", resolvePromise);
+    socket.once("connect_error", reject);
+  });
+  socket.emit("game:mutation", { type: "defeat", stage: initial.stage });
+  socket.disconnect();
+  const mutationStatus = await request.get("/api/state").then((r) => r.json());
+  expect(mutationStatus.revision).toBe(initial.revision);
+  const next = connect();
+  const reconnected = await new Promise<any>((resolvePromise, reject) => {
+    next.once("state", resolvePromise);
+    next.once("connect_error", reject);
+  });
+  expect(reconnected.revision).toBe(mutationStatus.revision);
+  next.close();
 });

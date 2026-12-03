@@ -1,35 +1,24 @@
 import Fastify from "fastify";
 import fastifyStatic from "@fastify/static";
 import { Server } from "socket.io";
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  chmodSync,
-} from "node:fs";
+import { timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { GameStore, safeDataPath } from "./store.js";
 import { classes } from "./domain.js";
+import { PORTFOLIO_ROOT } from "./project-root.js";
+import { loadOrCreateAdminCredential } from "./security.js";
 
-const project = resolve(".");
+if (process.env.NODE_ENV === "production" || process.env.DATABASE_URL)
+  throw new Error(
+    "Production mode and external database configuration are unsupported by this local demo",
+  );
+const project = PORTFOLIO_ROOT;
 const databasePath = safeDataPath();
 const dataDir = dirname(databasePath);
-mkdirSync(dataDir, { recursive: true });
-const credentialPath = resolve(dataDir, "admin-credential.txt");
-if (!existsSync(credentialPath)) {
-  writeFileSync(credentialPath, randomBytes(32).toString("base64url"), {
-    mode: 0o600,
-    flag: "wx",
-  });
-  try {
-    chmodSync(credentialPath, 0o600);
-  } catch {}
-}
-const credential = readFileSync(credentialPath, "utf8").trim();
+const credential = loadOrCreateAdminCredential(dataDir);
 console.log(
-  "Local admin credential available in ignored .data/admin-credential.txt",
+  "Local administrator credential is stored in the ignored portfolio .data directory.",
 );
 const store = new GameStore(databasePath);
 const app = Fastify({ logger: true, bodyLimit: 8192, trustProxy: false });
@@ -47,7 +36,29 @@ const io = new Server(app.server, {
     methods: ["GET"],
   },
   maxHttpBufferSize: 8192,
+  allowRequest: (req, callback) => {
+    const host = req.headers.host ?? "";
+    const origin = req.headers.origin ?? "";
+    const address = req.socket.remoteAddress ?? "";
+    const loopback =
+      address === "::1" ||
+      address === "127.0.0.1" ||
+      address.startsWith("::ffff:127.");
+    callback(
+      null,
+      allowedHosts.has(host) &&
+        allowedOrigins.has(origin) &&
+        loopback &&
+        isIP(address.replace(/^::ffff:/, "")) !== 0,
+    );
+  },
 });
+const allowedOrigins = new Set([
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+  "http://127.0.0.1:3001",
+  "http://localhost:3001",
+]);
 const allowedHosts = new Set([
   "127.0.0.1:3001",
   "localhost:3001",
@@ -58,15 +69,7 @@ app.addHook("onRequest", async (req, reply) => {
   if (!allowedHosts.has(req.headers.host ?? ""))
     return reply.code(403).send({ error: "Local host only" });
   const origin = req.headers.origin;
-  if (
-    origin &&
-    ![
-      "http://127.0.0.1:5173",
-      "http://localhost:5173",
-      "http://127.0.0.1:3001",
-      "http://localhost:3001",
-    ].includes(origin)
-  )
+  if (origin && !allowedOrigins.has(origin))
     return reply.code(403).send({ error: "Origin rejected" });
 });
 function authorized(req: { headers: { authorization?: string } }) {

@@ -1,6 +1,13 @@
 import { afterEach, describe, it, expect } from "vitest";
 import Database from "better-sqlite3";
-import { mkdtempSync, rmSync, symlinkSync, mkdirSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  mkdirSync,
+  writeFileSync,
+  linkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GameStore, safeDataPath } from "./store.js";
@@ -80,9 +87,8 @@ describe("SQLite event journal", () => {
   it("rejects symlinked storage and paths outside the approved local directory", () => {
     const root = temp();
     const elsewhere = temp();
-    expect(() => safeDataPath(resolve(elsewhere), root)).toThrow(
-      /local .data or data/,
-    );
+    expect(() => safeDataPath(resolve(elsewhere), root)).toThrow(/local .data/);
+    expect(() => safeDataPath("data", root)).toThrow(/local .data/);
     mkdirSync(elsewhere, { recursive: true });
     symlinkSync(elsewhere, join(root, ".data"), "junction");
     expect(() => safeDataPath(".data", root)).toThrow(/Symlinked storage/);
@@ -92,6 +98,17 @@ describe("SQLite event journal", () => {
     expect(() => s.process({ id: "bad", type: "attack" })).toThrow();
     expect(s.snapshot().revision).toBe(0);
     s.close();
+  });
+  it("rejects linked database and SQLite sidecar files", () => {
+    const d = temp(),
+      dbPath = join(d, "db.sqlite");
+    writeFileSync(dbPath, "not a database");
+    linkSync(dbPath, join(d, "linked.sqlite"));
+    expect(() => new GameStore(dbPath)).toThrow(/Linked or non-regular/);
+    rmSync(dbPath);
+    writeFileSync(`${dbPath}-wal`, "linked sidecar");
+    linkSync(`${dbPath}-wal`, join(d, "linked-wal"));
+    expect(() => new GameStore(dbPath)).toThrow(/Linked or non-regular/);
   });
   it("records a shared boss victory once when its attack event is retried", () => {
     const path = join(temp(), "db.sqlite");
@@ -115,6 +132,27 @@ describe("SQLite event journal", () => {
       verificationDb.prepare("SELECT count(*) AS n FROM battle_history").get(),
     ).toEqual({ n: 1 });
     verificationDb.close();
+    s.close();
+  });
+  it("records an explicit victory once and rejects a stale defeat at the next stage", () => {
+    const path = join(temp(), "db.sqlite"),
+      s = new GameStore(path);
+    const event = {
+      id: crypto.randomUUID(),
+      type: "defeat",
+      stage: 1,
+      at: Date.now(),
+    };
+    expect(s.process(event).state.victories).toBe(1);
+    expect(s.process(event).duplicate).toBe(true);
+    expect(() => s.process({ ...event, id: crypto.randomUUID() })).toThrow(
+      /stale encounter/,
+    );
+    const db = new Database(path);
+    expect(
+      db.prepare("SELECT count(*) AS n FROM battle_history").get(),
+    ).toEqual({ n: 1 });
+    db.close();
     s.close();
   });
 });

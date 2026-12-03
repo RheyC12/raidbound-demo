@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { mkdirSync, lstatSync, realpathSync, existsSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { PORTFOLIO_ROOT } from "./project-root.js";
 import {
   applyEvent,
   eventDigest,
@@ -11,24 +12,22 @@ import {
 
 export function safeDataPath(
   input = process.env.RAIDBOUND_DATA_DIR ?? ".data",
-  projectRoot = resolve("."),
+  projectRoot = PORTFOLIO_ROOT,
 ) {
   const root = resolve(projectRoot);
   const dir = isAbsolute(input) ? resolve(input) : resolve(root, input);
-  const allowedBase = [resolve(root, ".data"), resolve(root, "data")].find(
-    (base) => {
-      const child = relative(base, dir);
-      return (
-        dir === base ||
-        (child !== "" &&
-          child !== ".." &&
-          !child.startsWith(`..${sep}`) &&
-          !isAbsolute(child))
-      );
-    },
-  );
+  const allowedBase = [resolve(root, ".data")].find((base) => {
+    const child = relative(base, dir);
+    return (
+      dir === base ||
+      (child !== "" &&
+        child !== ".." &&
+        !child.startsWith(`..${sep}`) &&
+        !isAbsolute(child))
+    );
+  });
   if (!allowedBase)
-    throw new Error("Storage must use the local .data or data directory");
+    throw new Error("Storage must use the local .data directory");
   const verifyAncestors = () => {
     let current = dir;
     while (
@@ -63,8 +62,12 @@ export class GameStore {
   private db: Database.Database;
   constructor(path = safeDataPath()) {
     mkdirSync(dirname(path), { recursive: true });
-    if (existsSync(path) && lstatSync(path).isSymbolicLink())
-      throw new Error("Symlinked database files are not allowed");
+    for (const artifact of [path, `${path}-wal`, `${path}-shm`]) {
+      if (!existsSync(artifact)) continue;
+      const stat = lstatSync(artifact);
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1)
+        throw new Error("Linked or non-regular database files are not allowed");
+    }
     this.db = new Database(path);
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");

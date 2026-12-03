@@ -50,7 +50,14 @@ export const eventSchema = z.discriminatedUnion("type", [
       at,
     })
     .strict(),
-  z.object({ id, type: z.literal("defeat"), at }).strict(),
+  z
+    .object({
+      id,
+      type: z.literal("defeat"),
+      stage: z.number().int().positive(),
+      at,
+    })
+    .strict(),
   z.object({ id, type: z.literal("progress"), at }).strict(),
   z
     .object({
@@ -149,6 +156,10 @@ export function applyEvent(
   if (e.type === "class" && !player) {
     throw new Error("Player must join before selecting a hero class");
   }
+  if (e.type === "defeat" && e.stage !== state.stage)
+    throw Object.assign(new Error("Defeat event targets a stale encounter"), {
+      statusCode: 409,
+    });
   if (e.type === "join") text = `${player!.name} joined the raid`;
   if (e.type === "chat") {
     const m = {
@@ -191,6 +202,9 @@ export function applyEvent(
     next.history.unshift({ id: e.id, type: e.type, text, at: e.at });
     defeat(next);
   } else if (e.type === "progress") {
+    next.players.forEach((p) => {
+      p.battleDamage = 0;
+    });
     advance(next);
     text = "Battle progression advanced";
     next.history.unshift({ id: e.id, type: e.type, text, at: e.at });
@@ -200,6 +214,9 @@ export function applyEvent(
     next.boss = next.plan[(next.stage - 1) % next.plan.length];
     next.maxHp = Math.min(5000, next.baseHp + (next.stage - 1) * 300);
     next.hp = next.maxHp;
+    next.players.forEach((p) => {
+      p.battleDamage = 0;
+    });
     text = "Boss progression configuration saved";
     next.history.unshift({ id: e.id, type: e.type, text, at: e.at });
   } else next.history.unshift({ id: e.id, type: e.type, text, at: e.at });

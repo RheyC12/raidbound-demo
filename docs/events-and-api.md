@@ -43,8 +43,8 @@ Allowed types:
 - `class`: one of `Knight`, `Mage`, `Assassin`, `Paladin`.
 - `chat`: command from `!join`, `!knight`, `!mage`, `!assassin`, `!paladin`, `!stats`.
 - `attack` / `gift`: amount 1–5,000; server applies the chosen class multiplier and current HP cap.
-- `defeat`: protected admin control that asks the server to record the current boss victory.
-- `progress`: protected admin control that advances the encounter without granting a victory.
+- `defeat`: protected admin control carrying the current `stage`; stale stage values are rejected with 409 and only this encounter's contributors receive its participation reward.
+- `progress`: protected admin control that advances the encounter without granting a victory and clears encounter participation.
 - `configure`: protected admin control with a 1–12 entry boss plan from the three authored bosses and base HP from 500–5,000.
 
 ## HTTP responses
